@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A new push cancels the older run on the same branch; runs on main always finish.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - run: pnpm lint
+
+  typecheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - run: pnpm typecheck
+
+  repo-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Lockfile is committed
+        run: test -f pnpm-lock.yaml || { echo "::error::pnpm-lock.yaml is missing"; exit 1; }
+      - name: No .env files are committed
+        run: |
+          found=$(git ls-files | grep -E '(^|/)\.env($|\.)' | grep -v '\.env\.example$' || true)
+          if [ -n "$found" ]; then echo "::error::Committed .env files: $found"; exit 1; fi
+      - name: README has a Limits section
+        run: grep -q '^## Limits' README.md || { echo "::error::README.md has no '## Limits' section"; exit 1; }
+
+  tests:
+    needs: [lint, typecheck, repo-check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      # github-actions marks failing tests on the PR; junit writes the report saved below.
+      - run: pnpm test --reporter=default --reporter=github-actions --reporter=junit --outputFile.junit=reports/junit.xml
+      - name: Save the test report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-report
+          path: reports/junit.xml
+          if-no-files-found: warn
+
+  # The only check main requires: passes only when every job above passed.
+  ci-ok:
+    if: always()
+    needs: [lint, typecheck, repo-check, tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: |
+          echo "::error::A required job failed or was cancelled"
+          exit 1
+      - run: echo "All jobs passed"
