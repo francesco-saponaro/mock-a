@@ -1,0 +1,49 @@
+{
+  "assetDb": [
+    {
+      "host": "web-01",
+      "software": "nginx",
+      "version": "1.24",
+      "seenAt": "2026-12-01"
+    },
+    {
+      "host": "WEB-01 ",
+      "software": "openssl",
+      "version": "3.0.13",
+      "seenAt": "2026-12-01"
+    },
+    {
+      "host": "db-01",
+      "software": "postgresql",
+      "version": "16.2",
+      "seenAt": "2026-11-20"
+    },
+    {
+      "host": "db-01",
+      "software": "postgresql",
+      "version": "16.2",
+      "seenAt": "2026-11-20"
+    }
+  ],
+  "agent": [
+    {
+      "host": "web-01",
+      "software": "nginx",
+      "version": "1.25",
+      "seenAt": "2026-12-20"
+    },
+    {
+      "host": "web-01",
+      "software": "node",
+      "version": "22.11",
+      "seenAt": "2026-12-20"
+    },
+    {
+      "host": "db-01",
+      "software": "postgresql",
+      "version": "16.4",
+      "seenAt": "2026-12-19"
+    },
+    { "software": "redis", "version": "7.2", "seenAt": "2026-12-19" }
+  ]
+}

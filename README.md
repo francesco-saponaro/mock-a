@@ -22,19 +22,26 @@ Write the assumption here and move on.
 | What does done look like today? | One working endpoint or screen, with tests. |
 -->
 
+- Input: one POST with { assetDb: [...], agent: [...] }, like fixtures/brief.json. Each item: host, software, version, seenAt.
+- Limits: 1 to 1,000 items per list, 1 MB body.
+- Same server: host trimmed and lowercased ("WEB-01 " = "web-01"). Same for software names.
+- Conflict: same server + same software, newest seenAt wins; the loser goes in "older". On a tie, assetDb wins. An exact duplicate counts once.
+- Bad item (missing field, bad date): goes in "rejected" with source, index and reason; the rest still works.
+- Nothing is stored, no login: internal tool.
+
 ## Plan
 
-<!--
-The six planning questions. Answer each in a plain sentence, data first:
-1. What data is there, and what do I store?
-2. What comes in, and what do I check?
-3. What gets rejected, and how is it reported?
-4. Where do the rules live? (a pure function, the time passed in)
-5. What goes out?
-6. What am I not building today?
--->
+1. Data: nothing stored; one request in, one answer out.
+2. In: POST /inventory; zod checks the envelope, then each item on its own.
+3. Rejected: bad items in "rejected" with source, index, reason. A bad envelope is a 400.
+4. Rules: merge(items) is a pure function: clean names, group by host with a Map, newest seenAt wins, losers into "older".
+5. Out: { servers: [{ host, software: [{ name, version, seenAt, source }] }], older, rejected }.
+6. Not today: storage, login, paging, comparing version numbers.
 
 ## Decisions
+
+- A body over 1 MB gets 413 (Payload Too Large), not 400.
+- Both lists need at least 1 item: an empty list is a bad envelope (400).
 
 ## Limits
 
