@@ -40,6 +40,9 @@ Write the assumption here and move on.
 
 ## Decisions
 
+- A body over 1 MB gets 413 (Payload Too Large), not 400.
+- Both lists need at least 1 item: an empty list is a bad envelope (400).
+
 ## Limits
 
 ## Next steps
