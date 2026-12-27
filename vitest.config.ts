@@ -10,7 +10,7 @@ export default defineConfig({
     exclude,
     coverage: {
       provider: "v8",
-      reporter: ["text", "cobertura"],
+      reporter: ["text", ["text", { file: "coverage.txt" }], "cobertura"],
       exclude: ["dist/**"],
     },
   },
