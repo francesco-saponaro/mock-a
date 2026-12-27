@@ -4,7 +4,9 @@
   "description": "",
   "scripts": {
     "dev": "tsx watch src/server.ts",
+    "build": "tsc --rootDir .",
     "test": "vitest run",
+    "test:integration": "vitest run integration.test",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "check": "pnpm lint && pnpm typecheck && pnpm test"
@@ -27,8 +29,10 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
     "@vitest/coverage-v8": "^5.1.2",
     "eslint": "^10.17.0",
+    "pg": "^8.23.1",
     "tsx": "^4.23.16",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.77.0",

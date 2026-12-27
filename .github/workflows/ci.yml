@@ -44,39 +44,193 @@ jobs:
       - name: README has a Limits section
         run: grep -q '^## Limits' README.md || { echo "::error::README.md has no '## Limits' section"; exit 1; }
 
-  tests:
-    needs: [lint, typecheck, repo-check]
+  # Which areas the change touches. On main, both count as changed.
+  changes:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
+    outputs:
+      api: ${{ steps.diff.outputs.api }}
+      web: ${{ steps.diff.outputs.web }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          api=true
+          web=true
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            files=$(git diff --name-only "origin/${BASE_REF}...HEAD")
+            api=false
+            web=false
+            if echo "$files" | grep -E '^(src/|package\.json$|pnpm-lock\.yaml$)' > /dev/null; then api=true; fi
+            if echo "$files" | grep -E '^web/' > /dev/null; then web=true; fi
+          fi
+          # No web app yet: nothing to lint or build until web/package.json exists.
+          if [ ! -f web/package.json ]; then web=false; fi
+          echo "api=$api" >> "$GITHUB_OUTPUT"
+          echo "web=$web" >> "$GITHUB_OUTPUT"
+          echo "api=$api web=$web"
+
+  api:
+    needs: [changes, lint, typecheck, repo-check]
+    if: ${{ needs.changes.outputs.api == 'true' }}
+    uses: ./.github/workflows/api.yml
+
+  webapp:
+    needs: [changes]
+    if: ${{ needs.changes.outputs.web == 'true' }}
+    uses: ./.github/workflows/web.yml
+
+  secret-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: aquasecurity/trivy-action@v0.36.0 # pinned to a release; at work, pin the commit SHA
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: secret
+          exit-code: "1"
+
+  codeql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      security-events: write # only this job may upload code scanning results
+    steps:
+      - uses: actions/checkout@v7
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: javascript-typescript
+          build-mode: none
+      - uses: github/codeql-action/analyze@v4
+
+  # Report only for now: lists HIGH and CRITICAL issues in the base image without failing.
+  vuln-third-party-images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: node:24-alpine
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          exit-code: "0"
+
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
-      # github-actions marks failing tests on the PR; junit writes the report saved below.
-      # --coverage writes coverage/coverage.txt and coverage/cobertura-coverage.xml (vitest.config.ts).
-      - run: pnpm test --coverage --reporter=default --reporter=github-actions --reporter=junit --outputFile.junit=reports/junit.xml
-      - name: Coverage table in the run summary
-        if: ${{ !cancelled() && hashFiles('coverage/coverage.txt') != '' }}
-        run: |
-          {
-            echo "## Coverage"
-            echo '```'
-            cat coverage/coverage.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Save the test and coverage reports
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: test-report
-          path: |
-            reports/junit.xml
-            coverage/cobertura-coverage.xml
-          if-no-files-found: warn
+      - run: pnpm audit --audit-level high
 
-  # The only check main requires: passes only when every job above passed.
+  # Build the image once, scan it, and push only what passed. Runs when an area was
+  # skipped, never after a failure.
+  image:
+    needs: [lint, typecheck, repo-check, api, webapp, secret-scan, codeql, vuln-third-party-images, audit]
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write # only this job may push to GHCR
+    outputs:
+      image: ${{ steps.name.outputs.image }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: name
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          push: false
+          tags: ${{ steps.name.outputs.image }}
+      - uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ steps.name.outputs.image }}
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}
+        run: docker push "$IMAGE"
+
+  # One preview per pull request, torn down by preview-cleanup.yml when the PR closes.
+  preview:
+    needs: [image]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.image.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pr-${{ github.event.pull_request.number }}
+    concurrency:
+      group: preview-pr-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    env:
+      ENVIRONMENT: pr-${{ github.event.pull_request.number }}
+      IMAGE: ${{ needs.image.outputs.image }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash scripts/deploy.sh "$ENVIRONMENT" "$IMAGE"
+      - run: bash scripts/smoke.sh "$ENVIRONMENT"
+
+  deploy-staging:
+    needs: [image]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.image.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: staging
+    concurrency:
+      group: deploy-staging
+      cancel-in-progress: false
+    env:
+      IMAGE: ${{ needs.image.outputs.image }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash scripts/deploy.sh staging "$IMAGE"
+      - run: bash scripts/smoke.sh staging
+
+  # The same image staging ran. The production environment's required reviewers approve each release.
+  deploy-production:
+    needs: [image, deploy-staging]
+    if: ${{ !cancelled() && needs.deploy-staging.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    env:
+      IMAGE: ${{ needs.image.outputs.image }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash scripts/deploy.sh production "$IMAGE"
+      - run: bash scripts/smoke.sh production
+
+  # The only check main requires: passes only when every job it needs passed or was skipped.
+  # Deploys stay out of it, so a release waiting for approval never holds a PR.
   ci-ok:
     if: always()
-    needs: [lint, typecheck, repo-check, tests]
+    needs: [changes, lint, typecheck, repo-check, api, webapp, secret-scan, codeql, vuln-third-party-images, audit, image]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -85,4 +239,4 @@ jobs:
         run: |
           echo "::error::A required job failed or was cancelled"
           exit 1
-      - run: echo "All jobs passed"
+      - run: echo "All jobs passed or were skipped"
