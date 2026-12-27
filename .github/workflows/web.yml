@@ -1,0 +1,49 @@
+name: Web
+
+# Called from ci.yml when web/ changed (and web/package.json exists).
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: web
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          working-directory: web
+      - run: pnpm lint
+
+  typecheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          working-directory: web
+      - run: pnpm exec tsc -b
+
+  build:
+    needs: [lint, typecheck]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          working-directory: web
+      - run: pnpm build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-dist-${{ github.sha }}
+          path: web/dist
+          retention-days: 7

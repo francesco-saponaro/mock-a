@@ -1,0 +1,24 @@
+name: Preview cleanup
+
+# Tears the pull request's preview down when the PR is merged or closed.
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: preview-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  teardown:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tear down the preview
+        env:
+          ENVIRONMENT: pr-${{ github.event.pull_request.number }}
+        run: bash scripts/teardown.sh "$ENVIRONMENT"
